@@ -1,0 +1,15 @@
+# Ambiente virtual
+.venv/
+venv/
+
+# Chaves e configurações locais (NUNCA envie para o GitHub)
+.env
+
+# Índice gerado pelo script
+indice/
+
+# PDFs pessoais (tire esta linha se quiser versionar seus PDFs)
+docs/*.pdf
+
+__pycache__/
+*.pyc
