@@ -1,9 +1,14 @@
-# teste-rag: perguntas sobre seus PDFs com o Claude
+# teste-rag: perguntas sobre seus PDFs com Llama ou Claude
 
 Este projeto é um **RAG** (Retrieval-Augmented Generation) bem simples em Python.
 Você coloca PDFs numa pasta, o script cria um índice e depois você faz perguntas
-em português. O Claude responde usando só o que está nos seus documentos e diz de
-qual arquivo e página tirou a informação.
+em português. A resposta usa só o que está nos seus documentos e diz de qual
+arquivo e página tirou a informação.
+
+Quem escreve a resposta pode ser:
+
+- **Llama, pelo Ollama** (padrão): grátis, roda no seu computador, sem chave.
+- **Claude**, pela API da Anthropic: respostas melhores, mas precisa de créditos.
 
 ## Como funciona
 
@@ -14,7 +19,8 @@ qual arquivo e página tirou a informação.
    entende português.
 4. **Índice**: os vetores e os trechos são salvos na pasta `indice/`.
 5. **Perguntar**: sua pergunta também vira um vetor, o script acha os 5 trechos
-   mais parecidos e envia esses trechos junto com a pergunta para o Claude.
+   mais parecidos e envia esses trechos junto com a pergunta para o Llama
+   (ou para o Claude).
 
 ## Passo a passo no Windows
 
@@ -68,28 +74,28 @@ pip install -r requirements.txt
 
 Isso pode levar alguns minutos (o pacote de embeddings é grande).
 
-### 5. Configure sua chave da API do Claude
+### 5. Instale o Ollama e baixe o Llama
 
-1. Crie uma chave em <https://console.anthropic.com/settings/keys>
-   (é preciso ter créditos na conta).
-2. Copie o arquivo de exemplo:
+O Ollama é um programa gratuito que roda modelos de IA no seu próprio computador.
+
+1. Baixe o instalador para Windows em <https://ollama.com/download> e instale.
+   Depois de instalado, ele fica aberto em segundo plano (ícone de lhama perto
+   do relógio).
+2. Abra um PowerShell e baixe o modelo Llama 3.2 (cerca de 2 GB, só na primeira vez):
 
    ```powershell
-   copy .env.example .env
+   ollama pull llama3.2
    ```
 
-3. Abra o `.env` no Bloco de Notas (`notepad .env`) e troque `sua-chave-aqui`
-   pela sua chave:
+3. Para conferir que funcionou:
 
+   ```powershell
+   ollama run llama3.2 "Diga oi em português"
    ```
-   ANTHROPIC_API_KEY=sk-ant-...
-   ```
 
-O arquivo `.env` está no `.gitignore`, então **ele não vai para o GitHub**.
-Nunca coloque a chave direto no código.
-
-(Alternativa sem arquivo: no PowerShell, `$env:ANTHROPIC_API_KEY="sk-ant-..."`.
-Vale só para aquela janela.)
+> Se o seu PC for mais fraco (pouca memória), use o modelo menor
+> `llama3.2:1b` (`ollama pull llama3.2:1b`) e troque `MODELO_OLLAMA` no começo do
+> `rag.py` para `"llama3.2:1b"`. As respostas ficam mais simples, mas mais rápidas.
 
 ### 6. Coloque seus PDFs
 
@@ -128,7 +134,37 @@ python rag.py perguntar "Qual é o prazo de entrega?" --trechos
 ```
 
 Da próxima vez que abrir o PowerShell, basta entrar na pasta e ativar o venv
-(passo 3) antes de usar.
+(passo 3) antes de usar. O Ollama precisa estar aberto.
+
+### 9. (Opcional) Usar o Claude no lugar do Llama
+
+Quando tiver créditos na API da Anthropic, dá para usar o Claude, que costuma dar
+respostas melhores.
+
+1. Crie uma chave em <https://console.anthropic.com/settings/keys>.
+2. Copie o arquivo de exemplo:
+
+   ```powershell
+   copy .env.example .env
+   ```
+
+3. Abra o `.env` no Bloco de Notas (`notepad .env`) e troque `sua-chave-aqui`
+   pela sua chave:
+
+   ```
+   ANTHROPIC_API_KEY=sk-ant-...
+   ```
+
+   O arquivo `.env` está no `.gitignore`, então **ele não vai para o GitHub**.
+   Nunca coloque a chave direto no código.
+
+4. Pergunte com `--com claude`:
+
+   ```powershell
+   python rag.py perguntar "Qual é o prazo de entrega?" --com claude
+   ```
+
+Para usar o Claude sempre, troque `PROVEDOR_PADRAO` para `"claude"` no começo do `rag.py`.
 
 ## Ajustes
 
@@ -138,7 +174,9 @@ No começo do `rag.py` há algumas configurações que você pode mudar:
 |---|---|
 | `TAMANHO_TRECHO` | Tamanho de cada trecho em caracteres |
 | `SOBREPOSICAO` | Quantos caracteres se repetem entre trechos vizinhos |
-| `QTD_TRECHOS` | Quantos trechos são enviados ao Claude por pergunta |
+| `QTD_TRECHOS` | Quantos trechos são enviados ao modelo por pergunta |
+| `PROVEDOR_PADRAO` | `"ollama"` (grátis, local) ou `"claude"` (pago) |
+| `MODELO_OLLAMA` | Qual modelo do Ollama responde (ex.: `llama3.2`, `llama3.2:1b`) |
 | `MODELO_CLAUDE` | Qual modelo do Claude responde |
 
 Se mudar `TAMANHO_TRECHO` ou `SOBREPOSICAO`, rode `python rag.py indexar` de novo.
@@ -146,7 +184,11 @@ Se mudar `TAMANHO_TRECHO` ou `SOBREPOSICAO`, rode `python rag.py indexar` de nov
 ## Problemas comuns
 
 - **`python` não é reconhecido**: reinstale o Python marcando "Add python.exe to PATH".
-- **`Falta a chave da API`**: confira se o arquivo `.env` existe na pasta do projeto
+- **`Não consegui falar com o Ollama`**: abra o Ollama pelo menu Iniciar e tente de novo.
+- **`O modelo ... não está instalado no Ollama`**: rode `ollama pull llama3.2`.
+- **Resposta muito lenta**: normal na primeira pergunta (o modelo está carregando).
+  Se continuar lento, use o `llama3.2:1b` (veja o passo 5).
+- **`Falta a chave da API`** (só com `--com claude`): confira se o arquivo `.env` existe na pasta do projeto
   e tem a linha `ANTHROPIC_API_KEY=...`.
 - **`Índice não encontrado`**: rode `python rag.py indexar` antes de perguntar.
 - **Respostas dizendo que não achou a informação**: use `--trechos` para ver o que
@@ -157,7 +199,7 @@ Se mudar `TAMANHO_TRECHO` ou `SOBREPOSICAO`, rode `python rag.py indexar` de nov
 ```
 rag.py            o script
 requirements.txt  bibliotecas necessárias
-.env.example      modelo do arquivo de chave
+.env.example      modelo do arquivo de chave (só para o Claude)
 docs/             coloque seus PDFs aqui
 indice/           criado pelo "indexar" (não vai para o GitHub)
 ```

@@ -1,17 +1,19 @@
 """
-RAG simples: perguntas sobre seus PDFs usando o Claude.
+RAG simples: perguntas sobre seus PDFs usando o Llama (Ollama) ou o Claude.
 
 Como funciona:
   1. "indexar"  -> lê os PDFs da pasta docs/, divide o texto em trechos,
                    gera um embedding (vetor numérico) para cada trecho e
                    salva tudo na pasta indice/.
   2. "perguntar" -> gera o embedding da pergunta, encontra os trechos mais
-                   parecidos e manda esses trechos + a pergunta para o Claude.
+                   parecidos e manda esses trechos + a pergunta para o Llama
+                   (pelo Ollama, grátis) ou para o Claude (pago).
 
 Uso:
   python rag.py indexar
   python rag.py perguntar "Qual é o prazo de entrega?"
   python rag.py perguntar          (modo conversa: várias perguntas seguidas)
+  python rag.py perguntar "..." --com claude   (usa o Claude em vez do Ollama)
 """
 
 import argparse
@@ -34,7 +36,15 @@ ARQUIVO_TRECHOS = PASTA_INDICE / "trechos.json"
 # Na primeira vez ele é baixado da internet (cerca de 470 MB).
 MODELO_EMBEDDINGS = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
-# Modelo do Claude que responde às perguntas.
+# Quem escreve a resposta: "ollama" (grátis, roda no seu PC) ou "claude" (pago, pela API).
+# Também dá para escolher na hora:  python rag.py perguntar --com claude
+PROVEDOR_PADRAO = "ollama"
+
+# Modelo do Ollama (precisa ter rodado antes:  ollama pull llama3.2)
+MODELO_OLLAMA = "llama3.2"
+URL_OLLAMA = "http://localhost:11434"
+
+# Modelo do Claude (usado com --com claude).
 MODELO_CLAUDE = "claude-opus-5-5"
 
 TAMANHO_TRECHO = 1000  # caracteres por trecho
@@ -158,7 +168,7 @@ def buscar(pergunta: str, vetores: np.ndarray, trechos: list[dict], k: int = QTD
 
 
 # ---------------------------------------------------------------------------
-# Passo 3: perguntar ao Claude usando os trechos encontrados
+# Passo 3: mandar os trechos + a pergunta para o modelo que escreve a resposta
 # ---------------------------------------------------------------------------
 INSTRUCOES = (
     "Você é um assistente que responde perguntas sobre documentos do usuário. "
@@ -169,39 +179,97 @@ INSTRUCOES = (
 )
 
 
-def responder(cliente, pergunta: str, encontrados: list[dict]) -> str:
+def montar_mensagem(pergunta: str, encontrados: list[dict]) -> str:
     contexto = "\n\n".join(
         f'<trecho arquivo="{t["arquivo"]}" pagina="{t["pagina"]}">\n{t["texto"]}\n</trecho>'
         for t in encontrados
     )
-    mensagem = f"<trechos>\n{contexto}\n</trechos>\n\nPergunta: {pergunta}"
+    return f"<trechos>\n{contexto}\n</trechos>\n\nPergunta: {pergunta}"
 
-    resposta = cliente.beta.messages.create(
-        model=MODELO_CLAUDE,
-        max_tokens=16000,
-        system=INSTRUCOES,
-        messages=[{"role": "user", "content": mensagem}],
-        # Se o Claude recusar a pergunta por motivo de segurança,
-        # a API tenta de novo automaticamente com outro modelo.
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
+
+class ErroResposta(Exception):
+    """Erro com uma mensagem amigável para mostrar ao usuário."""
+
+
+# --- Opção 1: Ollama (local e gratuito) ------------------------------------
+def responder_ollama(pergunta: str, encontrados: list[dict]) -> str:
+    import urllib.error
+    import urllib.request
+
+    corpo = json.dumps(
+        {
+            "model": MODELO_OLLAMA,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": INSTRUCOES},
+                {"role": "user", "content": montar_mensagem(pergunta, encontrados)},
+            ],
+        }
+    ).encode("utf-8")
+    pedido = urllib.request.Request(
+        f"{URL_OLLAMA}/api/chat", data=corpo, headers={"Content-Type": "application/json"}
     )
+    try:
+        with urllib.request.urlopen(pedido, timeout=600) as resposta:
+            dados = json.loads(resposta.read().decode("utf-8"))
+    except urllib.error.HTTPError as erro:
+        detalhe = erro.read().decode("utf-8", errors="replace")
+        if erro.code == 404:
+            raise ErroResposta(
+                f"O modelo '{MODELO_OLLAMA}' não está instalado no Ollama. "
+                f"Rode:  ollama pull {MODELO_OLLAMA}"
+            )
+        raise ErroResposta(f"Erro do Ollama ({erro.code}): {detalhe}")
+    except urllib.error.URLError:
+        raise ErroResposta(
+            "Não consegui falar com o Ollama. Ele está instalado e aberto? "
+            "(veja o passo 5 do README)"
+        )
+    return dados["message"]["content"].strip()
+
+
+# --- Opção 2: Claude (pago, pela API da Anthropic) -------------------------
+def responder_claude(pergunta: str, encontrados: list[dict]) -> str:
+    import anthropic
+
+    carregar_env()
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise ErroResposta(
+            "Falta a chave da API. Crie o arquivo .env (veja o README) ou defina ANTHROPIC_API_KEY."
+        )
+    cliente = anthropic.Anthropic()  # lê a chave de ANTHROPIC_API_KEY
+    try:
+        resposta = cliente.beta.messages.create(
+            model=MODELO_CLAUDE,
+            max_tokens=16000,
+            system=INSTRUCOES,
+            messages=[{"role": "user", "content": montar_mensagem(pergunta, encontrados)}],
+            # Se o Claude recusar a pergunta por motivo de segurança,
+            # a API tenta de novo automaticamente com outro modelo.
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+        )
+    except anthropic.AuthenticationError:
+        raise ErroResposta("Chave da API inválida. Confira o valor de ANTHROPIC_API_KEY.")
+    except anthropic.RateLimitError:
+        raise ErroResposta("Muitas requisições ou sem créditos. Espere um pouco ou confira sua conta.")
+    except anthropic.APIStatusError as erro:
+        raise ErroResposta(f"Erro da API ({erro.status_code}): {erro.message}")
+    except anthropic.APIConnectionError:
+        raise ErroResposta("Não consegui conectar à API. Confira sua internet.")
 
     if resposta.stop_reason == "refusal":
         return "O Claude preferiu não responder a essa pergunta."
     return "".join(bloco.text for bloco in resposta.content if bloco.type == "text").strip()
 
 
-def perguntar(pergunta: str | None, mostrar_trechos: bool) -> None:
-    import anthropic
+RESPONDEDORES = {"ollama": responder_ollama, "claude": responder_claude}
 
-    carregar_env()
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("Falta a chave da API. Crie o arquivo .env (veja o README) ou defina ANTHROPIC_API_KEY.")
-        sys.exit(1)
 
-    cliente = anthropic.Anthropic()  # lê a chave de ANTHROPIC_API_KEY
+def perguntar(pergunta: str | None, mostrar_trechos: bool, provedor: str) -> None:
+    responder = RESPONDEDORES[provedor]
     vetores, trechos = carregar_indice()
+    nome = f"Ollama ({MODELO_OLLAMA})" if provedor == "ollama" else f"Claude ({MODELO_CLAUDE})"
 
     def uma_pergunta(texto: str) -> None:
         encontrados = buscar(texto, vetores, trechos)
@@ -209,17 +277,11 @@ def perguntar(pergunta: str | None, mostrar_trechos: bool) -> None:
             print("\nTrechos usados:")
             for t in encontrados:
                 print(f'  - {t["arquivo"]}, página {t["pagina"]} (similaridade {t["score"]:.2f})')
+        print(f"\nPensando com {nome}...")
         try:
-            print("\nResposta:\n" + responder(cliente, texto, encontrados) + "\n")
-        except anthropic.AuthenticationError:
-            print("Chave da API inválida. Confira o valor de ANTHROPIC_API_KEY.")
-            sys.exit(1)
-        except anthropic.RateLimitError:
-            print("Muitas requisições ou sem créditos. Espere um pouco ou confira sua conta.")
-        except anthropic.APIStatusError as erro:
-            print(f"Erro da API ({erro.status_code}): {erro.message}")
-        except anthropic.APIConnectionError:
-            print("Não consegui conectar à API. Confira sua internet.")
+            print("\nResposta:\n" + responder(texto, encontrados) + "\n")
+        except ErroResposta as erro:
+            print(f"\n{erro}")
 
     if pergunta:
         uma_pergunta(pergunta)
@@ -239,18 +301,24 @@ def perguntar(pergunta: str | None, mostrar_trechos: bool) -> None:
 
 # ---------------------------------------------------------------------------
 def main() -> None:
-    parser = argparse.ArgumentParser(description="RAG simples com PDFs e Claude")
+    parser = argparse.ArgumentParser(description="RAG simples com PDFs (Ollama ou Claude)")
     sub = parser.add_subparsers(dest="comando", required=True)
     sub.add_parser("indexar", help="lê os PDFs de docs/ e cria o índice")
     p = sub.add_parser("perguntar", help="faz uma pergunta sobre os PDFs")
     p.add_argument("pergunta", nargs="?", help="a pergunta (sem ela, abre o modo conversa)")
     p.add_argument("--trechos", action="store_true", help="mostra quais trechos foram usados")
+    p.add_argument(
+        "--com",
+        choices=sorted(RESPONDEDORES),
+        default=PROVEDOR_PADRAO,
+        help=f"quem escreve a resposta (padrão: {PROVEDOR_PADRAO})",
+    )
     args = parser.parse_args()
 
     if args.comando == "indexar":
         indexar()
     else:
-        perguntar(args.pergunta, args.trechos)
+        perguntar(args.pergunta, args.trechos, args.com)
 
 
 if __name__ == "__main__":
